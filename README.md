@@ -101,7 +101,7 @@ The checked-in [`docs/quality_report.md`](docs/quality_report.md) contains an ex
 Replace the placeholder with your GitHub username after creating the repository.
 
 ```bash
-git clone https://github.com/<YOUR_GITHUB_USERNAME>/banking-transactions-lakehouse.git
+git clone https://github.com/lesego-dev/banking-transactions-lakehouse.git
 cd banking-transactions-lakehouse
 ```
 
