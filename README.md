@@ -1,248 +1,111 @@
 # Banking Transactions Lakehouse
 
-![CI](https://img.shields.io/badge/CI-GitHub%20Actions-blue)
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PySpark](https://img.shields.io/badge/PySpark-3.5.3-E25A1C?logo=apachespark&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta%20Lake-3.2.1-00A1E0)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-An end-to-end **PySpark and Delta Lake data engineering portfolio project** that transforms deliberately messy, synthetic retail-banking data into validated, analytics-ready datasets using the medallion architecture.
+A PySpark and Delta Lake pipeline that takes messy retail-banking data (customers, accounts and transactions) and turns it into clean tables you can actually report on. It follows the usual bronze / silver / gold layout.
 
-The project demonstrates batch ingestion, data cleansing, deduplication, rule-based validation, quarantine handling, dimensional modelling, data-quality metrics, automated tests and continuous integration. It uses fictional data only; it does not contain real customer or banking information.
+I built it to practise the parts of data engineering that don't show up in tutorials: dirty input, duplicates, records that point at things that don't exist, and proving that the pipeline caught what it was supposed to catch. All the data is generated, so there's nothing real in here.
 
-> **Project status:** Local batch pipeline and automated tests are implemented. Cloud deployment, incremental Delta `MERGE`, production orchestration and alerting are documented as future enhancements—not as completed features.
-
-## Architecture
+## How it works
 
 ```mermaid
 flowchart LR
-    A[Generated CSV data\nCustomers, accounts, transactions] --> B[Bronze\nRaw strings + ingestion metadata]
-    B --> C[Silver\nStandardise, deduplicate, validate]
-    C -->|Valid records| D[Gold\nDimensions, fact table, daily mart]
-    C -->|Rejected records| Q[Quarantine\nReject reasons]
-    C --> M[Governance\nQuality metrics by run]
-    D --> R[Analytics-ready outputs]
-    M --> P[Markdown quality report]
+    A[Generated CSVs] --> B[Bronze]
+    B --> C[Silver]
+    C -->|valid| D[Gold]
+    C -->|rejected| Q[Quarantine]
+    C --> M[Quality metrics]
+    M --> P[Report]
 ```
 
-### Data layers
+1. **Generate.** A seeded generator writes customers, accounts and two batches of transactions to CSV. It deliberately breaks some of them (bad emails, under-18 customers, negative or non-numeric amounts, unknown currencies, future dates, orphan IDs, duplicates) and records exactly what it broke in `_manifest.json`.
+2. **Bronze.** Files are loaded as-is, every column as a string, with `_ingested_at` and `_source_file` added.
+3. **Silver.** Values are cleaned up, duplicates are removed, and each row is checked against a set of named rules. Rows that fail go to a quarantine table with a list of the rules they broke instead of being dropped. Some problems are just fixed: messy name casing, different phone formats and a second timestamp format are normalised rather than rejected.
+4. **Gold.** A small star schema: `dim_customer`, `dim_account`, `dim_date`, `fact_transactions`, plus `mart_daily_summary` (daily totals by transaction type and currency).
+5. **Quality.** Each run appends its counts to a metrics table and writes `docs/quality_report.md`, which puts what the pipeline caught next to what the generator planted.
 
-| Layer | Purpose | Main outputs |
-|---|---|---|
-| Bronze | Preserve source values and attach ingestion metadata | `customers`, `accounts`, `transactions` |
-| Silver | Standardise, parse, deduplicate and validate records | Clean `customers`, `accounts`, `transactions` |
-| Quarantine | Retain rejected records with one or more rejection reasons | `customers`, `accounts`, `transactions` |
-| Gold | Create analytics-ready dimensional models | `dim_customer`, `dim_account`, `dim_date`, `fact_transactions`, `mart_daily_summary` |
-| Governance | Keep run-level data-quality and output metrics | `quality_metrics` |
+Referential integrity runs down the chain: an account needs a valid customer and a transaction needs a valid account.
 
-## What the pipeline does
+## Results
 
-1. Generates deterministic synthetic customers, accounts and transaction CSV files, including two transaction batches.
-2. Plants known data issues such as missing values, malformed email addresses, invalid amounts, duplicate records, orphan foreign keys and future-dated transactions.
-3. Ingests source files into Bronze with explicit string schemas, `_ingested_at` and `_source_file` metadata.
-4. Cleans and validates records in Silver. Rejected rows are written to Quarantine with `_reject_reasons`; they are not silently discarded.
-5. Builds Gold dimensions, a transaction fact table and a daily summary mart.
-6. Appends data-quality metrics to a governance table and writes a Markdown report.
+With the default settings (2,000 customers, 3,000 accounts, 50,000 transactions, seed 42):
 
-### Validation examples
-
-| Dataset | Example rules |
-|---|---|
-| Customers | Required identifiers and names, valid email, valid date of birth, minimum age |
-| Accounts | Required identifiers, allowed account type/status, valid opening date, customer exists |
-| Transactions | Required identifiers, numeric positive amount, valid currency/type/timestamp, account exists |
-
-Some issues are corrected rather than quarantined. Examples include whitespace and name casing, supported phone-number formats, and an alternate transaction timestamp format.
-
-### Gold model
-
-| Gold table | Built from | Description |
-|---|---|---|
-| `dim_customer` | `silver.customers` | Customer dimension with a deterministic hashed key |
-| `dim_account` | `silver.accounts` | Account dimension with account and customer keys |
-| `dim_date` | `silver.transactions` | Calendar dimension covering transaction dates |
-| `fact_transactions` | `silver.transactions` + `dim_account` | Validated transaction facts and signed amount |
-| `mart_daily_summary` | Fact + date dimension | Daily transaction count and amount summaries |
-
-**Accounting assumption:** the current demonstration treats deposits as positive and all other transaction types as negative. This is a simplified analytical convention, not a complete double-entry accounting model. Transfers may require paired debit/credit entries in a production design.
-
-## Example data-quality results
-
-The checked-in [`docs/quality_report.md`](docs/quality_report.md) contains an example run using the default generator settings (2,000 customers, 3,000 accounts and 50,000 base transactions, seed `42`). The report illustrates how planted defects are measured against validation outcomes. Exact counts can change if the generator logic or parameters change.
-
-| Dataset | Rows ingested | Duplicates removed | Valid rows | Quarantined | Pass rate* |
+| Dataset | Rows in | Duplicates | Valid | Quarantined | Pass rate |
 |---|---:|---:|---:|---:|---:|
 | Customers | 2,071 | 71 | 1,796 | 204 | 89.8% |
 | Accounts | 3,061 | 61 | 2,532 | 468 | 84.4% |
 | Transactions | 51,500 | 1,500 | 38,580 | 11,420 | 77.2% |
 
-*Pass rate is valid rows divided by rows remaining after deduplication. A row can fail multiple validation rules. Referential-integrity failures can cascade: transactions linked to quarantined accounts are also rejected.
+Pass rate is valid rows over rows left after removing duplicates. The transaction rate is lower partly because rejections cascade: if an account is quarantined, its transactions are too. The full breakdown by rule is in [`docs/quality_report.md`](docs/quality_report.md).
 
-## Technology stack
+## Running it
 
-- **Python 3.10+** — project code and synthetic data generation
-- **Apache Spark / PySpark 3.5.3** — distributed data processing (local mode for this demo)
-- **Delta Lake 3.2.1** — ACID table storage in the default local run
-- **pytest** — unit and end-to-end tests
-- **GitHub Actions** — continuous integration
-- **Parquet** — optional storage mode for environments where Delta's Maven dependencies cannot be downloaded
-
-## Run locally
-
-### Prerequisites
-
-- Python 3.10 or newer
-- Java 17 or newer (required by Spark)
-- Git
-- Internet access on the first Delta Lake run so Spark can resolve its Maven dependencies
-
-### 1. Clone the repository
-
-Replace the placeholder with your GitHub username after creating the repository.
+You'll need Python 3.10–3.12, Java 17+ and internet access the first time (Spark downloads the Delta Lake jars). On Windows, use WSL.
 
 ```bash
 git clone https://github.com/lesego-dev/banking-transactions-lakehouse.git
 cd banking-transactions-lakehouse
-```
-
-### 2. Create and activate a virtual environment
-
-**macOS / Linux**
-
-```bash
 python -m venv .venv
 source .venv/bin/activate
-```
-
-**Windows PowerShell**
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-### 3. Install dependencies
-
-```bash
-python -m pip install --upgrade pip
 pip install -r requirements.txt
+
+make run    # generate data and run the whole pipeline
+make test   # run the tests
 ```
 
-### 4. Run the pipeline
+Some other options:
 
 ```bash
-make run
-```
+# smaller run
+PYTHONPATH=src python -m lakehouse.pipeline --customers 500 --accounts 800 --txns 10000
 
-This generates the synthetic source files under `data/raw/`, executes Bronze → Silver → Gold, appends quality metrics, and writes `docs/quality_report.md`.
+# reuse the existing CSVs instead of regenerating them
+PYTHONPATH=src python -m lakehouse.pipeline --skip-generate
 
-To run a smaller dataset:
-
-```bash
-PYTHONPATH=src python -m lakehouse.pipeline --customers 500 --accounts 800 --txns 10000 --seed 42
-```
-
-To use Parquet instead of Delta Lake:
-
-```bash
+# Parquet instead of Delta (no extra jars needed)
 TABLE_FORMAT=parquet make run
 ```
 
-To rerun the pipeline without regenerating source CSVs:
+The same seed always produces the same data. Age and future-date checks use a fixed date (2025-01-01), so the results don't change depending on when you run it.
 
-```bash
-PYTHONPATH=src python -m lakehouse.pipeline --skip-generate
-```
+## Tests and CI
 
-Useful configuration:
+The tests cover the cleaning rules, deduplication, phone and timestamp parsing, the gold tables, and a full end-to-end run. The end-to-end test runs the pipeline twice and checks the output is the same both times. GitHub Actions runs the tests and a small pipeline run on every push.
 
-| Option | Default | Description |
-|---|---|---|
-| `--customers` | `2000` | Number of base customer records |
-| `--accounts` | `3000` | Number of base account records |
-| `--txns` | `50000` | Number of base transaction records |
-| `--seed` | `42` | Random seed for reproducible generated data |
-| `--format` | `delta` | Storage format: `delta` or `parquet` |
-| `--base-dir` | `data` | Local directory for generated and processed data |
-| `--skip-generate` | off | Reuse existing raw CSV files |
-
-The same seed and parameters generate the same source records. Age and future-date validation use a fixed synthetic business date (`2025-01-01`), so results do not drift as calendar time passes. Pipeline run IDs and ingestion timestamps are intentionally runtime-specific.
-
-## Run tests
-
-```bash
-make test
-```
-
-The test suite includes customer and transaction cleaning rules, deduplication, phone and timestamp normalisation, Gold transformations, and an end-to-end pipeline test. The end-to-end test checks key uniqueness, validated Gold records, defect detection, repeat-run output consistency and quality-metric history.
-
-For a Parquet test run:
-
-```bash
-TABLE_FORMAT=parquet make test
-```
-
-## Continuous integration
-
-GitHub Actions runs on pushes and pull requests. The workflow installs Java and Python, installs the pinned Spark/Delta dependencies, runs the pytest suite, executes a smaller pipeline run and uploads the generated quality report as a workflow artifact.
-
-The workflow is a CI validation run; it does not deploy the project to Azure, Microsoft Fabric or Databricks.
-
-## Repository structure
+## Project layout
 
 ```text
-banking-transactions-lakehouse/
-├── .github/
-│   └── workflows/
-│       └── ci.yml
-├── docs/
-│   └── quality_report.md
-├── src/
-│   └── lakehouse/
-│       ├── __init__.py
-│       ├── bronze.py
-│       ├── config.py
-│       ├── generator.py
-│       ├── gold.py
-│       ├── io.py
-│       ├── pipeline.py
-│       ├── quality.py
-│       ├── report.py
-│       ├── silver.py
-│       └── spark_session.py
-├── tests/
-│   ├── conftest.py
-│   ├── test_gold.py
-│   ├── test_pipeline_end_to_end.py
-│   ├── test_silver_customers.py
-│   └── test_silver_transactions.py
-├── .gitignore
-├── LICENSE
-├── Makefile
-├── pytest.ini
-└── requirements.txt
+src/lakehouse/
+  generator.py      synthetic data + planted defects
+  bronze.py         raw ingestion
+  silver.py         cleaning, dedup, validation rules
+  gold.py           star schema and daily mart
+  quality.py        metrics table
+  report.py         markdown report
+  pipeline.py       runs everything
+  io.py, config.py, spark_session.py
+tests/              unit and end-to-end tests
+docs/               latest quality report
 ```
 
-## Design decisions and limitations
+## Things to know
 
-- Bronze schemas use strings to preserve raw source values before parsing and validation.
-- Invalid records are retained in Quarantine with explicit rule names for traceability.
-- Silver processing enforces referential integrity from customers to accounts to transactions.
-- The current implementation is a local batch pipeline and writes tables by path.
-- Silver and Gold outputs are overwritten on each run; the governance metrics table is appended.
-- The model is a portfolio simulation using synthetic data, not a banking production system.
-- No cloud credentials, real personal information or production banking data are required.
+- Silver and gold are fully overwritten each run. Only the metrics table is appended.
+- Deposits count as positive and everything else as negative. That's fine for reporting but it isn't proper double-entry accounting.
+- Tables are written by path, not registered in a catalog.
+- It runs locally. There's no cloud deployment yet.
 
-## Roadmap
+## What's next
 
-- [ ] Add incremental ingestion and idempotent Delta `MERGE` operations.
-- [ ] Add deterministic tie-breakers for every deduplication window.
-- [ ] Add explicit account validation and malformed-file tests.
-- [ ] Add pipeline duration, freshness and source-to-target reconciliation metrics.
-- [ ] Add configurable quality thresholds and failure notifications.
-- [ ] Add a Databricks or Microsoft Fabric deployment implementation.
-- [ ] Add a Power BI dashboard over the Gold outputs.
+- Incremental loads with Delta `MERGE`
+- Keeping customer history (type 2 SCD)
+- Quality thresholds that fail the run when too much data is rejected
+- Freshness and reconciliation checks
+- Tests for malformed files
+- Deploying to Microsoft Fabric with a Power BI report on top
 
 ## License
 
-Distributed under the MIT License. See [`LICENSE`](LICENSE) for details.
+MIT. See [`LICENSE`](LICENSE).
