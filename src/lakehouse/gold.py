@@ -73,7 +73,7 @@ def build_fact_transactions(transactions: DataFrame, dim_account: DataFrame) -> 
 
 def build_daily_summary(fact: DataFrame, dim_date: DataFrame) -> DataFrame:
     return (
-        fact.groupBy("date_key", "txn_type")
+        fact.groupBy("date_key", "txn_type", "currency")
         .agg(
             F.count("*").alias("txn_count"),
             F.sum("amount").alias("total_amount"),
@@ -81,5 +81,6 @@ def build_daily_summary(fact: DataFrame, dim_date: DataFrame) -> DataFrame:
             F.countDistinct("account_key").alias("active_accounts"),
         )
         .join(dim_date.select("date_key", "date", "is_weekend"), "date_key", "left")
-        .select("date", "date_key", "is_weekend", "txn_type", "txn_count", "total_amount", "avg_amount", "active_accounts")
+        .select("date", "date_key", "is_weekend", "txn_type", "currency",
+                "txn_count", "total_amount", "avg_amount", "active_accounts")
     )
