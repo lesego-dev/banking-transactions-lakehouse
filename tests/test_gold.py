@@ -50,3 +50,14 @@ def test_daily_summary_aggregates(spark):
     assert len(summary) == 1
     assert summary[0]["txn_count"] == 2
     assert str(summary[0]["total_amount"]) == "150.00"
+    
+
+def test_daily_summary_keeps_currencies_separate(spark):
+    txns, dim_account, _ = build(spark, [
+        txn(txn_id="T1", amount="100.00", currency="ZAR"),
+        txn(txn_id="T2", amount="10.00", currency="USD"),
+    ])
+    fact = gold.build_fact_transactions(txns, dim_account)
+    summary = {r["currency"]: r for r in gold.build_daily_summary(fact, gold.build_dim_date(spark, txns)).collect()}
+    assert str(summary["ZAR"]["total_amount"]) == "100.00"
+    assert str(summary["USD"]["total_amount"]) == "10.00"
