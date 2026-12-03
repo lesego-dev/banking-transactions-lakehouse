@@ -1,3 +1,4 @@
+from pyspark.sql import functions as F
 from conftest import ACCOUNT_COLS, TXN_COLS, account, make_bronze, txn
 from lakehouse import silver
 
@@ -28,8 +29,8 @@ def test_clean_transaction_passes(spark):
 def test_alternate_timestamp_format_is_parsed_not_rejected(spark):
     result = run(spark, [txn(txn_ts="01/05/2024 12:30")])
     assert result.quarantine.count() == 0
-    assert result.valid.collect()[0]["txn_ts"].strftime("%Y-%m-%d %H:%M") == "2024-05-01 12:30"
-
+    row = result.valid.select(F.date_format("txn_ts", "yyyy-MM-dd HH:mm").alias("ts")).first()
+    assert row.ts == "2024-05-01 12:30"
 
 def test_bad_amounts_are_quarantined_with_reason(spark):
     rows = [
